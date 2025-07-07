@@ -17,6 +17,12 @@
 (define-data-var proposal-counter uint u0)
 (define-data-var dao-treasury uint u0)
 
+(define-constant ERR_INSUFFICIENT_BOND (err u110))
+(define-constant ERR_BOND_TRANSFER_FAILED (err u111))
+(define-constant ERR_INVALID_BOND_AMOUNT (err u112))
+
+(define-data-var proposal-bond-amount uint u100000)
+
 (define-map proposals
   uint
   {
@@ -266,4 +272,101 @@
     )
     false
   )
+)
+
+
+(define-map proposal-bonds
+  uint
+  { proposer: principal, amount: uint, refunded: bool }
+)
+
+(define-public (set-proposal-bond (amount uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (> amount u0) ERR_INVALID_BOND_AMOUNT)
+    (var-set proposal-bond-amount amount)
+    (ok true)
+  )
+)
+
+(define-public (create-bonded-proposal 
+  (title (string-ascii 100))
+  (description (string-ascii 500))
+  (voting-period uint)
+  (funding-amount uint)
+)
+  (let
+    (
+      (proposal-id (+ (var-get proposal-counter) u1))
+      (current-block stacks-block-height)
+      (end-block (+ current-block voting-period))
+      (member-power (default-to u0 (map-get? member-voting-power tx-sender)))
+      (bond-amount (var-get proposal-bond-amount))
+    )
+    (asserts! (> member-power u0) ERR_NOT_AUTHORIZED)
+    (asserts! (> (len title) u0) ERR_EMPTY_TITLE)
+    (asserts! (> (len description) u0) ERR_EMPTY_DESCRIPTION)
+    (asserts! (>= voting-period MIN_VOTING_PERIOD) ERR_INVALID_VOTING_PERIOD)
+    (asserts! (<= voting-period MAX_VOTING_PERIOD) ERR_INVALID_VOTING_PERIOD)
+    (asserts! (>= (stx-get-balance tx-sender) bond-amount) ERR_INSUFFICIENT_BOND)
+    
+    (try! (stx-transfer? bond-amount tx-sender (as-contract tx-sender)))
+    
+    (map-set proposals proposal-id {
+      id: proposal-id,
+      title: title,
+      description: description,
+      proposer: tx-sender,
+      start-block: current-block,
+      end-block: end-block,
+      yes-votes: u0,
+      no-votes: u0,
+      executed: false,
+      funding-amount: funding-amount
+    })
+    
+    (map-set proposal-bonds proposal-id {
+      proposer: tx-sender,
+      amount: bond-amount,
+      refunded: false
+    })
+    
+    (var-set proposal-counter proposal-id)
+    (ok proposal-id)
+  )
+)
+
+(define-public (refund-or-forfeit-bond (proposal-id uint))
+  (let
+    (
+      (proposal (unwrap! (map-get? proposals proposal-id) ERR_PROPOSAL_NOT_FOUND))
+      (bond-info (unwrap! (map-get? proposal-bonds proposal-id) ERR_PROPOSAL_NOT_FOUND))
+      (current-block stacks-block-height)
+      (total-votes (+ (get yes-votes proposal) (get no-votes proposal)))
+      (yes-votes (get yes-votes proposal))
+      (bond-amount (get amount bond-info))
+      (proposer (get proposer bond-info))
+    )
+    (asserts! (> current-block (get end-block proposal)) ERR_VOTING_NOT_ENDED)
+    (asserts! (not (get refunded bond-info)) ERR_PROPOSAL_EXECUTED)
+    
+    (map-set proposal-bonds proposal-id 
+      (merge bond-info { refunded: true })
+    )
+    
+    (if (and (>= total-votes QUORUM_THRESHOLD) (> yes-votes (get no-votes proposal)))
+      (try! (as-contract (stx-transfer? bond-amount tx-sender proposer)))
+      (var-set dao-treasury (+ (var-get dao-treasury) bond-amount))
+    )
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-proposal-bond)
+  (var-get proposal-bond-amount)
+)
+
+(define-read-only (get-bond-info (proposal-id uint))
+  (map-get? proposal-bonds proposal-id)
 )
