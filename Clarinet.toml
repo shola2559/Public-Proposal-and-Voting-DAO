@@ -23,6 +23,10 @@ epoch = 3.1
 path = 'contracts/proposal-reputation-system.clar'
 clarity_version = 3
 epoch = 3.1
+[contracts.proposal-vote-escrow]
+path = 'contracts/proposal-vote-escrow.clar'
+clarity_version = 3
+epoch = 3.1
 
 [repl.analysis]
 passes = ['check_checker']
